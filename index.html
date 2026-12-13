@@ -1115,7 +1115,7 @@ const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',randomCode=(n=9)=>Array.from(c
 const clean=s=>String(s||'').trim().replace(/[^a-zA-Z0-9а-яА-ЯёЁ._ -]/g,'').slice(0,18)||'Пилот';
 const codeText=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,10);
 let peer=null,room=null,lobbyTimer,contact=null,invitations=[],intent='',connecting=false,netMessage='';
-const site='https://mazmanovs.github.io/combined-arms-play/';
+const site='https://raw.githack.com/mazmanovs/combined-arms-play/main/index.html';
 const address=code=>(location.protocol==='file:'?site:location.origin+location.pathname)+'#room='+code;
 function send(ch,d){if(ch?.open&&(!ch.dataChannel||ch.dataChannel.bufferedAmount<180000))ch.send(d)}
 function shout(d){for(let ch of room?.links||[])send(ch,d)}
@@ -1153,7 +1153,7 @@ async function invite(f){
  try{const p=await openPeer();if(!room)return;let ch=p.connect('cai41-'+f.code,{reliable:true});ch.on('open',()=>{if(!room)return;send(ch,{type:'invite',name:profile.name,room:room.code});toast('Приглашение отправлено');setTimeout(()=>ch.close(),1500)})}catch(e){toast(e.message)}
 }
 function leave(){
- if(!room)return;let r=room;room=null;clearTimeout(lobbyTimer);if(r.host)for(let c of r.links)c.close();else r.up?.close();r.p.destroy();connecting=false
+ if(!room)return;let r=room;room=null;clearTimeout(lobbyTimer);if(r.host)for(let c of r.links)c.close();else {send(r.up,{type:'left'});r.up?.close()}r.p.destroy();connecting=false
 }
 function changed(){
  if(room?.host)shout({type:'lobby',members:room.members,versus:room.versus});
@@ -1195,14 +1195,15 @@ function startRoom(host,code=randomCode()){
  if(!host)return;
  p.on('connection',ch=>{
   if(room!==r||r.links.size>=4){ch.close();return}
-  let player=null;
-  const drop=()=>{if(!player||r!==room)return;r.links.delete(ch);r.members=r.members.filter(m=>m!==player);
+  let player=null,lastPing=Date.now();
+  const timer=setInterval(()=>{if(room!==r||Date.now()-lastPing>9000){drop();ch.close()}},1000);
+  const drop=()=>{clearInterval(timer);if(!player||r!==room)return;r.links.delete(ch);r.members=r.members.filter(m=>m!==player);
    if(world){world.units[player.slot].bot=true;delete controls[player.slot];toast(player.name+' вышел. Управление принял бот.')}
    player=null;changed()
   };
   ch.on('close',drop);ch.on('error',drop);
   ch.on('data',msg=>{
-   if(room!==r||!msg)return;
+   if(room!==r||!msg)return;lastPing=Date.now();if(msg.type==='left'){drop();ch.close();return}
    if(msg.type==='hello'&&!player){
     let m=msg.member;
     if(world||r.members.length>=4||!valid(m?.code)||r.members.some(o=>o.code===m.code)||!Number.isInteger(m.vehicle)||!catalog[m.vehicle]){send(ch,{type:'deny'});setTimeout(()=>ch.close(),500);return}
@@ -1253,6 +1254,9 @@ function social(){
  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{profile.friends.splice(+b.dataset.rm,1);save();social()});
  openPeer().then(()=>{if($('presence'))$('presence').textContent='В сети · принимаю приглашения'}).catch(e=>{if($('presence'))$('presence').textContent=e.message})
 }
+
+setInterval(()=>{if(room&&!room.host)send(room.up,{type:'ping'})},1250);
+addEventListener('pagehide',()=>{if(room&&!room.host)send(room.up,{type:'left'})});
 
 const icons={people:'M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3.5 3.5 0 0 1 0 7M22 21v-2a5 5 0 0 0-5-5',cross:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M1 12h6m10 0h6M12 1v6m0 10v6',camera:'M3 6h4l2-3h6l2 3h4v14H3ZM16 13a4 4 0 1 0-8 0 4 4 0 0 0 8 0',full:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1-1 2.2m0 3v.2',mute:'M3 9h4l5-4v14l-5-4H3ZM16 9l6 6m-6 0 6-6',sound:'M3 9h4l5-4v14l-5-4H3ZM16 8q4 4 0 8M19 5q7 7 0 14'};
 function icon(k){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[k]+'"/></svg>'}
