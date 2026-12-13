@@ -1498,7 +1498,7 @@ function frame(){
  }
  draw(dt);if(world.winner!==-1)finished()
 }
-save();chooseUnit(chosen.id);resize();$('loader').hidden=true;
+save();$('hangar').hidden=false;chooseUnit(chosen.id);resize();$('loader').hidden=true;
 if(location.hash.startsWith('#room='))network();
 engine.runRenderLoop(frame);
 
