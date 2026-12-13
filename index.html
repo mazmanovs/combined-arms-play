@@ -921,7 +921,7 @@ function makeUnit(a,scene,display=false,paint=0){
   const key=(mat.map?.uuid||'flat')+':'+joint.uniqueId+':'+(mat.transparent?mat.opacity:'')+':'+(mat.metalness>.48?'m':'s');
   if(groups.has(key))return groups.get(key);
   const m=new B.StandardMaterial('finish',scene);
-  m.backFaceCulling=false;m.twoSidedLighting=false;m.specularColor=new C(.22,.235,.25).scale(mat.metalness>.48?1.32:.55);m.specularPower=mat.roughness<.4?68:22;
+  m.backFaceCulling=false;m.twoSidedLighting=true;m.specularColor=new C(.22,.235,.25).scale(mat.metalness>.48?1.32:.55);m.specularPower=mat.roughness<.4?68:22;
   if(mat.map?.image?.getContext){
    let tex=materials.get(mat.map.uuid);
    if(!tex){tex=new B.DynamicTexture('skin',mat.map.image,scene,true,B.Texture.TRILINEAR_SAMPLINGMODE);tex.hasAlpha=!!mat.transparent||!!mat.alphaTest;tex.wrapU=tex.wrapV=B.Texture.WRAP_ADDRESSMODE;tex.anisotropicFilteringLevel=4;tex.update(true);materials.set(mat.map.uuid,tex)}
@@ -1008,7 +1008,7 @@ function landscape(display,sea){
  scene.fogMode=B.Scene.FOGMODE_EXP2;scene.fogColor=new C(.72,.79,.81);scene.fogDensity=display?.0032:.00146;
  cam=new B.FreeCamera('camera',vec(0,3,-15),scene);cam.minZ=.08;cam.maxZ=3600;cam.fov=display?.62:1.04;cam.inputs.clear();
  const hemi=new B.HemisphericLight('sky',vec(.1,1,.25),scene);hemi.intensity=.93;hemi.diffuse=new C(.93,.975,1);hemi.groundColor=new C(.48,.46,.43);
- sun=new B.DirectionalLight('sun',vec(.49,-.7,.77),scene);sun.position.set(-17,25,-25);sun.intensity=1.43;sun.diffuse=new C(1,.89,.73);
+ sun=new B.DirectionalLight('sun',vec(.49,-.7,.77),scene);sun.position.set(-17,25,-25);sun.intensity=1.65;sun.diffuse=new C(1,.89,.73);
  const rim=new B.DirectionalLight('edge',vec(-.8,-.25,-.2),scene);rim.intensity=.38;rim.diffuse=new C(.72,.85,1);
  shadow=null;
  if(display&&!sea){sun.shadowMinZ=1;sun.shadowMaxZ=87;sun.shadowFrustumSize=24;shadow=new B.ShadowGenerator(2048,sun);shadow.usePercentageCloserFiltering=true;shadow.bias=.0001;shadow.normalBias=.018;shadow.darkness=.19}
@@ -1032,7 +1032,7 @@ function landscape(display,sea){
  for(let b=0;b<3;b++){
   const path=[];let R=(display?173:850)+b*(display?97:170);
   for(let j=0;j<=180;j++){
-   const t=2*pi*j/180,rad=R*(1+.061*Math.cos(t*9)),h=R*(.09+.037*Math.sin(t*7+b)+.05*Math.cos(3*t+b)+.034*Math.cos(t*17)+rnd()*.035);
+   const t=2*pi*j/180,rad=R*(1+.061*Math.cos(t*9)),h=R*(.058+.017*Math.sin(t*7+b)+.025*Math.cos(3*t+b)+.017*Math.cos(t*17)+rnd()*.035);
    path.push([vec(Math.sin(t)*rad*.69,-6,Math.cos(t)*rad*.69),vec(Math.sin(t)*rad*.84,h*.45,Math.cos(t)*rad*.84),vec(Math.sin(t)*rad,h,Math.cos(t)*rad),vec(Math.sin(t)*rad*1.12,-6,Math.cos(t)*rad*1.12)])
   }
   let hill=B.MeshBuilder.CreateRibbon('ridge',{pathArray:path,sideOrientation:B.Mesh.DOUBLESIDE},scene);hill.material=flat(scene,['#526664','#68777b','#7a8991'][b])
@@ -1097,14 +1097,14 @@ function arena(rnd){
 function inspect(a){
  landscape(true,a.type===2);hero=makeUnit(a,scene,true,profile.paint[a.id]||0);
  if(shadow)for(let m of hero.joints.parts)shadow.addShadowCaster(m);
- az=a.type===2?1.12:.96;el=a.type===2?.2:a.type===1?.20:.265;zoom=22.3;view=0;
+ az=a.type===2?1.12:.90;el=a.type===2?.15:a.type===1?.155:.128;zoom=23.7;view=0;
  orbit();
 }
 function orbit(){
  let mobile=innerWidth<740,aspect=engine.getAspectRatio(cam),dist=zoom*Math.max(1,(mobile?1.15:1.62)/aspect);
  cam.fov=.61;
  let c=Math.cos(az),s=Math.sin(az),h=hero.getHierarchyBoundingVectors(),cy=(h.max.y+h.min.y)*.45;
- let target=vec(0,cy,0);let shift=mobile?0:Math.min(4.05,dist*aspect*.087);
+ let target=vec(0,cy,0);let shift=mobile?0:Math.min(4.05,dist*aspect*.075);
  target.addInPlace(vec(c*shift,mobile?-1:0,-s*shift));
  cam.position.copyFrom(target).addInPlace(vec(s*dist*Math.cos(el),dist*Math.sin(el),c*dist*Math.cos(el)));
  cam.setTarget(target)

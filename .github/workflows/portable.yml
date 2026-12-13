@@ -1,0 +1,54 @@
+name: Build portable browser edition
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --ignore-scripts --no-audit --no-fund babylonjs@8.32.0 peerjs@1.5.5 three@0.180.0 playwright@1.56.1
+      - name: Embed dependencies and check file launch
+        run: |
+          node <<'NODE'
+          const fs=require('fs'),read=p=>fs.readFileSync(p,'utf8');
+          const html=read('index.html');
+          const libs=['babylonjs/babylon.js','peerjs/dist/peerjs.min.js','three/build/three.core.min.js'].map(x=>Buffer.from(read('node_modules/'+x)).toString('base64'));
+          const src="const dep="+JSON.stringify(libs)+"; const src=i=>'data:text/javascript;base64,'+dep[i];const [,THREE]=await Promise.all([fetchScript([src(0)]),import(src(2)),fetchScript([src(1)])]);";
+          const start=html.indexOf('const [,THREE]'),end=html.indexOf('const B=window.BABYLON;');
+          if(start===-1||end<start)throw Error('Missing loader');
+          fs.mkdirSync('portable');
+          fs.writeFileSync('portable/Combined-Arms-Island.html',html.slice(0,start)+src+'\n'+html.slice(end));
+          for(let name of ['three','babylonjs','peerjs']){
+            const path='node_modules/'+name+'/',file=fs.readdirSync(path).find(s=>/^licen[cs]e/i.test(s));if(file)fs.copyFileSync(path+file,'portable/'+name+'-LICENSE.txt')
+          }
+          (async()=>{
+            const b=await require('playwright').chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']});
+            const page=await b.newPage({viewport:{width:896,height:640}});page.on('pageerror',e=>{console.error(e.message.slice(0,200));process.exitCode=1});
+            await page.context().setOffline(true);
+            await page.goto(require('url').pathToFileURL(process.cwd()+'/portable/Combined-Arms-Island.html').href);
+            await page.click('#solo');await page.waitForSelector('#telemetry:not(:empty)');
+            console.log('Offline file opened and entered match',await page.innerText('#telemetry'));await b.close()
+          })().catch(e=>{console.error(e.message.slice(0,280));process.exit(1)});
+          NODE
+          cd portable && zip -9 ../Combined-Arms-Island.zip *
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Combined-Arms-Island
+          path: Combined-Arms-Island.zip
+  publish:
+    needs: portable
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Combined-Arms-Island
+      - name: Publish tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v41.${GITHUB_RUN_NUMBER}" Combined-Arms-Island.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Combined Arms Island 41.${GITHUB_RUN_NUMBER}" --notes "Распакуйте архив и откройте Combined-Arms-Island.html в Chrome или Edge. Для сетевой игры нужно подключение к интернету."
