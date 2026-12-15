@@ -114,6 +114,7 @@ const inputDefault=()=>({w:0,d:0,lift:0,turn:0,fire:false,bomb:false,alt:false,q
 function restrictInput(k){
  let v=inputDefault();
  for(const f in v) v[f]=typeof v[f]==='boolean'?k?.[f]===true:Number.isFinite(k?.[f])?clamp(k[f],-1,1):v[f];
+ if(Number.isFinite(k?.viewYaw))v.viewYaw=wrap(k.viewYaw);
  v.quench=Number.isSafeInteger(k?.quench)&&k.quench>0?k.quench:0;
  v.kit=Number.isInteger(k?.kit)?clamp(k.kit,-1,3):-1;
  return v
@@ -227,6 +228,15 @@ function ai(w,u,a){
  }
  return k;
 }
+// viewYaw is a world heading. Keep the saved gun angle relative to the chassis
+// for model animation, existing peers and bots. Interpolate over the short arc.
+function tankTurn(current,wanted,dt,bodyTurn=0){
+ const distance=wrap(wanted-current);
+ const limit=1.65*dt;
+ const error=wrap(distance+bodyTurn);
+ if(Math.abs(error)<.0008&&Math.abs(distance)<=limit)return wrap(wanted);
+ return wrap(current+clamp(error*(1-Math.exp(-14*dt))-bodyTurn,-limit,limit))
+}
 function step(w,inputs,dt){
  if(w.winner!==-1)return;
  w.t+=dt;w.fx=w.fx.filter(p=>w.t-p.t<1.6);
@@ -258,10 +268,14 @@ function step(w,inputs,dt){
   }
   const steer=clamp(k.d+k.turn,-1,1);
   u.bank=lerp(u.bank,plane?-.81*steer:0,dt*3.1);
-  u.yaw=wrap(u.yaw+steer*a.turn*dt*(plane?.97:1.28));
+  const bodyTurn=steer*a.turn*dt*(plane?.97:1.28);
+  u.yaw=wrap(u.yaw+bodyTurn);
   u.speed=lerp(u.speed,max*(plane?.72+.28*k.w:k.w<0?k.w*.52:k.w),dt*(ship?.66:plane?1.3:2.4));
   u.pitch=lerp(u.pitch,plane?k.lift*.46:0,dt*3);
-  u.gun=plane?(k.back&&a.bomber?pi:0):wrap(u.gun+clamp(wrap(k.gun*pi-u.gun),-dt*2.7,dt*2.7));
+  if(a.type===1&&!u.bot){
+   const stable=Number.isFinite(k.viewYaw);
+   u.gun=tankTurn(u.gun,stable?k.viewYaw-u.yaw:k.gun*pi,dt,stable?bodyTurn:0)
+  }else u.gun=plane?(k.back&&a.bomber?pi:0):wrap(u.gun+clamp(wrap(k.gun*pi-u.gun),-dt*2.7,dt*2.7));
   let x=u.x+Math.sin(u.yaw)*u.speed*dt,z=u.z+Math.cos(u.yaw)*u.speed*dt;
   const lim=plane?860:550;
   if(plane&&(Math.abs(z)>lim||Math.abs(x)>760)){u.yaw=heading(u,{x:0,z:0});u.bank=0}
@@ -304,7 +318,6 @@ function step(w,inputs,dt){
  }
  if(w.t>=480||Math.max(...w.score)>=700)w.winner=w.score[0]>=w.score[1]?0:1;
 }
-
 // Geometry adapter for the previous Island model workshop. No renderer or scene from Three.
 function workshop(THREE){
 function mat(c,metal=.18){return new THREE.MeshStandardMaterial({color:c,roughness:.5,metalness:metal});}
@@ -1044,14 +1057,18 @@ function simpleUnit(a,scene,team){
   let hull=B.MeshBuilder.CreateCylinder('body',{diameterTop:unit*.017,diameterBottom:unit*.112,height:unit,tessellation:12},scene);hull.rotation.x=pi/2;hull.material=mid;hull.parent=root;
   for(let s of [-1,1]){box(.47,.021,.18,s*.208,0,-.038,pbr,s*.5);box(.18,.02,.1,s*.084,0,-.39,pbr,s*.3);box(.018,.119,.13,s*.039,.065,-.4,char)}box(.071,.061,.14,0,.033,.22,char)
  }else if(a.type===1){
-  box(.44,.153,.71,0,.14,0);box(.29,.12,.32,0,.268,.03,mid);box(.029,.031,.45,0,.269,.35,char);
+  box(.44,.153,.71,0,.14,0);
+  const tower=new B.TransformNode('distant-tower',scene);
+  tower.parent=root;tower.position.set(0,.268*unit,.03*unit);
+  box(.29,.12,.32,0,0,0,mid).parent=tower;
+  box(.029,.031,.45,0,.001,.32,char).parent=tower;
+  root.joints={props:[],towers:[tower]};
   for(let s of [-1,1]){box(.082,.134,.682,s*.192,.067,0,char);for(let i=0;i<5;i++){let wheel=B.MeshBuilder.CreateCylinder('wheel',{diameter:unit*.116,height:unit*.094,tessellation:10},scene);wheel.rotation.z=pi/2;wheel.parent=root;wheel.position.set(s*unit*.198,unit*.069,unit*(i-2)*.13);wheel.material=pbr}}
  }else{
   box(.135,.11,.82,0,.009,0,char);box(.11,.08,.23,0,.09,0,mid);if(!a.sub){box(.071,.079,.12,0,.15,.035);box(.012,.153,.012,0,.214,.026,char);box(.073,.051,.089,0,.077,.3);box(.1,.085,.19,0,.009,.42,pbr,.18)}
  }
- const meshes=root.getChildMeshes();const merged=B.Mesh.MergeMeshes(meshes,true,true,undefined,false,true);merged.parent=root;return root
+ const meshes=root.getChildMeshes(true);const merged=B.Mesh.MergeMeshes(meshes,true,true,undefined,false,true);merged.parent=root;return root
 }
-
 const engine=new B.Engine($('world'),true,{preserveDrawingBuffer:false,stencil:true,adaptToDeviceRatio:false,powerPreference:'high-performance'});
 let scene,cam,sun,shadow,water,hero,view=0,az=1.03,el=.245,zoom=21.6,previewTime=0;
 function flat(s,color,glow=false){
@@ -1516,7 +1533,9 @@ function help(){
  modal('Управление',`<p>Захватывайте точки A–E, удерживая их в радиусе 54 м. Побеждает команда с 700 очками или с лучшим счётом через 8 минут.</p>
  <p><kbd>W S</kbd> скорость　<kbd>A D</kbd> поворот　<kbd>Shift</kbd> ускорение</p>
  <p><kbd>Q E</kbd> вниз / вверх, глубина. На самолёте ведите мышь от центра для поворота и набора высоты.</p>
- <p><kbd>ЛКМ</kbd> или <kbd>Пробел</kbd> огонь с автоприцелом. На земле и в море мышь поворачивает башню. <kbd>1–4</kbd> смена боекомплекта.</p>
+ <p>Танк · <kbd>A D</kbd> поворачивают корпус. Ведите мышь в сторону или нажмите <kbd>Q E</kbd> для поворота башни. <kbd>R</kbd> возвращает взгляд по курсу корпуса. <kbd>ПКМ</kbd> включает и отключает захват мыши для поворота без границ экрана.</p>
+ <p>Камера и прицел следуют за башней во всех ракурсах. На мини-карте белая линия показывает направление корпуса, оранжевая — башни. На сенсорном экране проведите пальцем в сторону.</p>
+ <p><kbd>ЛКМ</kbd> или <kbd>Пробел</kbd> огонь с автоприцелом. На корабле мышь поворачивает башню. <kbd>1–4</kbd> смена боекомплекта.</p>
  <p><kbd>B</kbd> бомбы　<kbd>M</kbd> ракеты　<kbd>G</kbd> вид назад у бомбардировщика. Выберите подвеску перед боем.</p>
  <p><kbd>F</kbd> потушить двигатель. Один заряд на вылет. После пожара тяга снижена до ремонта.</p>
  <p><kbd>L</kbd> посадка на свою полосу, 10 секунд обслуживания, <kbd>W</kbd> взлёт. Наземная техника и флот ремонтируются при остановке в районе своих баз.</p>
@@ -1596,10 +1615,41 @@ function editModel(){
   document.querySelectorAll('[data-ink]').forEach(b=>b.onclick=()=>{cur.color=+b.dataset.ink;draw();rebuild()});
  }draw()
 }
-
 let models=[],houses=[],keys=new Set(),mouse={x:0,y:0,active:false},drag=null,cameraMode=0,lastPacket=0,lastEffect=0,lastClock=0,lastSend=0,aim=false,back=false,acc=0;
 const canvas=$('world'),overlay=$('overlay'),g=overlay.getContext('2d');
 const mine=()=>room?.slot||0;
+// Player input sets a desired heading. Draw the camera and reticle from the
+// same animated pivot, never from that future heading or a selected label.
+const tankView={yaw:0,goal:0,life:0,lastX:null,finger:null};
+function resetView(u){
+ tankView.yaw=tankView.goal=wrap(u.yaw+u.gun);
+ tankView.life=u.deaths;tankView.lastX=null;tankView.finger=null
+}
+function drivingTank(){
+ return world&&chosen.type===1&&!intent&&!world.units[mine()].dead&&world.winner===-1
+}
+function releaseView(){
+ tankView.lastX=null;tankView.finger=null;
+ if(document.pointerLockElement===canvas)document.exitPointerLock()
+}
+function panView(dx,touch=false){
+ if(!drivingTank()||!Number.isFinite(dx))return;
+ // Match displacement to the angular field of view, including zoom.
+ const perPixel=2*Math.tan((aim?.47:.99)/2)/Math.max(300,innerHeight);
+ tankView.goal=wrap(tankView.goal+dx*perPixel*(touch?1.8:1))
+}
+function viewInput(k,u,dt){
+ if(u.dead||u.deaths!==tankView.life)resetView(u);
+ if(!u.dead&&!intent){
+  const axis=Number(keys.has('KeyE'))-Number(keys.has('KeyQ'));
+  if(keys.has('KeyR'))tankView.goal=u.yaw;
+  else tankView.goal=wrap(tankView.goal+axis*dt*(aim?.66:1.55));
+  const diff=wrap(tankView.goal-tankView.yaw);
+  tankView.yaw=wrap(tankView.yaw+diff*(Math.abs(diff)<.00025?1:1-Math.exp(-28*dt)))
+ }
+ k.viewYaw=tankView.yaw;
+ k.gun=wrap(k.viewYaw-u.yaw)/pi
+}
 function resize(){engine.setHardwareScalingLevel(Math.max(1,innerWidth/1850));engine.resize();overlay.width=innerWidth;overlay.height=innerHeight;if(!world&&hero)orbit()}
 addEventListener('resize',resize);
 let drawPlumes=null,fireRequest=0,homeRequest=false,takeOff=false,drillRestore=null;
@@ -1644,7 +1694,8 @@ function showEngine(w,u,a){
 }
 function begin(state){
  hide();world=state;paid=false;cameraMode=state.drill?3:0;fireRequest=0;homeRequest=false;takeOff=false;$('engineCard').hidden=true;$('telemetry').textContent='';lastPacket=performance.now();lastEffect=0;acc=0;controls={};keys.clear();mouse.active=false;back=false;aim=false;
- $('hangar').hidden=true;$('game').hidden=false;canvas.style.cursor='crosshair';audio();
+ resetView(world.units[mine()]);
+ $('hangar').hidden=true;$('game').hidden=false;canvas.style.cursor=chosen.type===1?'none':'crosshair';audio();
  landscape(false,false);drawPlumes=fireRenderer(scene);models=world.units.map(u=>{
   let a=catalog[u.vehicle],m=!u.bot?makeUnit(a,scene,false,u.slot===mine()?profile.paint[a.id]||0:u.paint||0):simpleUnit(a,scene,u.team);
   if(u.slot===mine()&&profile.custom[a.id]?.length)attachments(m,profile.custom[a.id],a,false);
@@ -1657,6 +1708,7 @@ function begin(state){
  lastClock=performance.now();canvas.focus();resize()
 }
 function backHome(stay=false){
+ releaseView();
  if(!stay&&room?.host&&world)shout({type:'return'});
  if(!stay&&room&&!room.host)leave();
  if(gain)gain.gain.value=0;
@@ -1669,11 +1721,12 @@ function backHome(stay=false){
 function pause(){
  if(!world||world.winner!==-1)return;
  if(intent==='pause'){hide();return}
- keys.clear();paused=!room;if(gain)gain.gain.value=0;
+ releaseView();keys.clear();paused=!room;if(gain)gain.gain.value=0;
  modal(room?'Сетевая игра':world.drill?'Тренировка':'Пауза','<p>'+(room?'Бой продолжается. '+(room.host?'При выходе весь отряд вернётся в лобби.':'При выходе ваше место займёт бот.'):world.drill?'Потушите двигатель, вернитесь на полосу и взлетите после ремонта.':'Удерживайте зоны и защищайте свои базы.')+'</p><div class="row"><button id="resume" class="primary">Продолжить</button><button id="exit">Выйти из боя</button></div>','pause');
  $('resume').onclick=hide;$('exit').onclick=()=>backHome()
 }
 function finished(){
+ releaseView();
  if(paid)return;paid=true;const u=world.units[mine()],won=world.winner===u.team,xp=clamp(Math.round(Number(u.points))||0,0,500000)+(won?350:60);
  if(world.drill){
   modal('Тренировка завершена','<p>Самолёт отремонтирован и снова в воздухе. Заряд огнетушителя восстановлен.</p><div class="row"><button id="done" class="primary">В ангар</button><button id="again">Повторить</button></div>','result');
@@ -1688,6 +1741,7 @@ $('solo').onclick=()=>begin(newWorld([me()]));$('escape').onclick=pause;
 function down(k){
  if(!world)return;
  keys.add(k);
+ if(k==='KeyR'&&drivingTank())tankView.goal=world.units[mine()].yaw;
  if(k==='KeyF'&&world.units[mine()].fire&&world.units[mine()].charge)fireRequest=world.units[mine()].fireId;
  if(k==='KeyL'&&!chosen.type&&!world.units[mine()].landing)homeRequest=true;
  if(k==='KeyW'&&world.units[mine()].landing===2&&!world.units[mine()].repair)takeOff=true;
@@ -1700,23 +1754,63 @@ addEventListener('keydown',e=>{
  if(!world||e.repeat||intent&&e.code!=='KeyP')return;
  e.preventDefault();down(e.code)
 });
-addEventListener('keyup',e=>keys.delete(e.code));addEventListener('blur',()=>{keys.clear();drag=null;mouse.active=false});
-canvas.onpointerdown=e=>{if(world){keys.add('Fire');return}drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId)};
+addEventListener('keyup',e=>keys.delete(e.code));addEventListener('blur',()=>{keys.clear();drag=null;mouse.active=false;releaseView()});
+document.addEventListener('pointerlockchange',()=>{
+ tankView.lastX=null;
+ if(document.pointerLockElement===canvas&&!drivingTank())releaseView()
+});
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas)panView(e.movementX)});
+canvas.oncontextmenu=e=>{if(drivingTank())e.preventDefault()};
+canvas.onpointerleave=()=>{if(tankView.finger===null)tankView.lastX=null};
+canvas.onpointerdown=e=>{
+ if(!world){drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId);return}
+ if(intent)return;
+ if(chosen.type===1){
+  if(!drivingTank())return;
+  if(e.pointerType==='touch'){
+   tankView.finger=e.pointerId;tankView.lastX=e.clientX;canvas.setPointerCapture(e.pointerId);return
+  }
+  if(e.button===2){
+   e.preventDefault();
+   if(document.pointerLockElement===canvas)releaseView();
+   else if(canvas.requestPointerLock){
+    try{canvas.requestPointerLock()?.catch(()=>toast('Для поворота также доступны Q и E'))}catch{toast('Для поворота также доступны Q и E')}
+   }
+   return
+  }
+  if(e.button!==0)return
+ }
+ keys.add('Fire')
+};
 canvas.onpointermove=e=>{
  const x=e.clientX,y=e.clientY;
+ if(world&&chosen.type===1){
+  if(!drivingTank()||document.pointerLockElement===canvas)return;
+  const touch=e.pointerType==='touch';
+  if(touch&&tankView.finger!==e.pointerId)return;
+  if(tankView.lastX!==null)panView(x-tankView.lastX,touch);
+  tankView.lastX=x;return
+ }
  if(world){if(e.pointerType!=='touch'){mouse={x:x/innerWidth*2-1,y:1-y/innerHeight*2,active:true}}return}
  if(!drag)return;az+=(x-drag[0])*.009;el=clamp(el+(y-drag[1])*.007,.04,1.53);drag=[x,y];water.setEnabled(true);scene.getMeshByName('tarmac')?.setEnabled(true);orbit()
 };
-addEventListener('pointerup',()=>{drag=null;keys.delete('Fire')});canvas.onwheel=e=>{if(!world){zoom=clamp(zoom+e.deltaY*.013,8.5,42);orbit()}};
+function endPointer(e){
+ if(e.pointerId===tankView.finger){tankView.finger=null;tankView.lastX=null}
+ drag=null;if(!e.button||e.type==='pointercancel')keys.delete('Fire')
+}
+addEventListener('pointerup',endPointer);addEventListener('pointercancel',endPointer);
+canvas.onwheel=e=>{if(!world){zoom=clamp(zoom+e.deltaY*.013,8.5,42);orbit()}};
 for(const pair of [['KeyA','◀'],['KeyW','▲'],['KeyS','▼'],['KeyD','▶'],['KeyQ','−'],['KeyE','+'],['KeyB','B'],['KeyM','M'],['Space','◎']]){
  const b=document.createElement('button');b.textContent=pair[1];b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);down(pair[0])};b.onpointerup=b.onpointercancel=()=>keys.delete(pair[0]);$('touch').append(b)
 }
-function input(){
- if(intent)return inputDefault();const pressed=k=>keys.has(k),axis=(x,y)=>Number(pressed(x))-Number(pressed(y)),plane=!chosen.type;
+function input(dt=0){
+ if(intent){const idle=inputDefault();if(chosen.type===1)viewInput(idle,world.units[mine()],0);return idle}
+ const pressed=k=>keys.has(k),axis=(x,y)=>Number(pressed(x))-Number(pressed(y)),plane=!chosen.type;
  const k=inputDefault();
  k.w=axis('KeyW','KeyS');k.d=axis('KeyD','KeyA')||axis('ArrowRight','ArrowLeft');k.lift=axis('KeyE','KeyQ')||axis('ArrowUp','ArrowDown');
  if(mouse.active){k.gun=mouse.x;if(plane&&!back){if(!k.d)k.turn=Math.abs(mouse.x)<.065?0:mouse.x;if(!k.lift)k.lift=Math.abs(mouse.y)<.1?0:mouse.y}}
  const current=world.units[mine()];
+ if(chosen.type===1)viewInput(k,current,dt);
  if(current.fireId!==fireRequest||!current.fire)fireRequest=0;
  if(current.landing||current.dead)homeRequest=false;
  if(current.landing!==2||current.dead)takeOff=false;
@@ -1735,10 +1829,23 @@ function draw(dt){
   const dz=3*Math.cos(o.yaw),dx=3*Math.sin(o.yaw);
   node.rotation.x=spec.type===1?-Math.atan2(height(o.x+dx,o.z+dz)-height(o.x-dx,o.z-dz),6):-o.pitch;
   node.rotation.z=o.bank+(spec.type===2?bob*.06:0);
-  if(node.joints){for(let p of node.joints.props)p.rotation.z+=dt*28;for(let p of node.joints.towers)p.rotation.y=o.gun}
+  if(node.joints){
+   for(let p of node.joints.props)p.rotation.z+=dt*28;
+   for(let p of node.joints.towers)p.rotation.y=spec.type===1?wrap(p.rotation.y+wrap(o.gun-p.rotation.y)*smooth):o.gun
+  }
  }
  houses.forEach((v,i)=>v.setEnabled(w.bases[i].hp>0));
  let pos=m.position,ang=m.rotation.y+(back?pi:cameraMode===1?u.gun:0);
+ if(a.type===1){
+  const tower=m.joints.towers[0];
+  ang=m.rotation.y+(tower?.rotation.y??u.gun);
+  if(tower){
+   tower.computeWorldMatrix(true);
+   const pivot=tower.getAbsolutePosition(),forward=tower.getDirection(B.Axis.Z);
+   pos=vec(pivot.x,m.position.y,pivot.z);
+   ang=Math.atan2(forward.x,forward.z)
+  }
+ }
  let d=a.size*(cameraMode===2?3.3:cameraMode===1?.71:1.72),h=a.size*(cameraMode===2?1.54:cameraMode===1?.42:a.type===1?.64:.43);
  const at=vec(pos.x+Math.sin(ang)*d*1.1,pos.y+a.size*(a.type===1?.16:.053)+Math.sin(u.pitch)*d*1.25,pos.z+Math.cos(ang)*d*1.1);
  cam.position.set(pos.x-Math.sin(ang)*d,Math.max(2,pos.y+h-u.pitch*d*.5),pos.z-Math.cos(ang)*d);
@@ -1749,9 +1856,9 @@ function draw(dt){
  }
  cam.fov=aim?.47:cameraMode===3?.67:.99;cam.setTarget(at);water.setEnabled(!a.sub||u.y>-2);
  if(gain){gain.gain.value=profile.muted||intent?0:.028;engineTone.frequency.value=46+Math.abs(u.speed)*.72}
- drawPlumes(w,models);scene.render();hud(w,u,a);showEngine(w,u,a)
+ drawPlumes(w,models);scene.render();hud(w,u,a,ang,pos);showEngine(w,u,a)
 }
-function hud(w,u,a){
+function hud(w,u,a,viewAngle,viewPivot){
  let W=overlay.width,H=overlay.height;g.clearRect(0,0,W,H);g.textAlign='center';g.font='600 13px Segoe UI';
  let vp=cam.viewport.toGlobal(W,H),pv=scene.getTransformMatrix(),I=B.Matrix.IdentityReadOnly;
  function point(x,y,z){return V.Project(vec(x,y,z),I,pv,vp)}
@@ -1793,14 +1900,30 @@ function hud(w,u,a){
    const r=clamp((e.k==='hit'?800:5000)/(dist(u,e)+30),5,120);g.globalAlpha=Math.max(0,1-t*(e.k==='hit'?3:.72));for(let j=0;j<12;j++){let f=j*9;circle(p.x+Math.cos(f)*r*t,p.y+Math.sin(f)*r*t-r*t,r*(.22+.6*t),e.k==='smoke'||t>.44?'#54504ddd':j%2?'#ff7623c5':'#ffd765cc')}g.globalAlpha=1
   }
  }
- let cross=point(u.x+Math.sin(u.yaw+u.gun)*108,u.y+(a.type?2:Math.sin(u.pitch)*108),u.z+Math.cos(u.yaw+u.gun)*108);
- if(target)cross=point(target.x,target.y+1.6,target.z);
- if(!mark(cross))cross={x:W/2,y:H/2};
- if(!w.drill){g.lineWidth=1.6;circle(cross.x,cross.y,15,target?'#ffb151':'#ffffffd9',false);circle(cross.x,cross.y,2.4,'#fff')}
+ if(a.type===1){
+  // The reticle follows the rendered tower, including on an interpolated peer.
+  const sight=point(viewPivot.x+Math.sin(viewAngle)*108,viewPivot.y+2,viewPivot.z+Math.cos(viewAngle)*108);
+  const x=sight.x,y=sight.y;
+  g.save();g.shadowColor='#081018';g.shadowBlur=3;g.lineWidth=1.8;
+  circle(x,y,15,target?'#ffbf63':'#fff',false);circle(x,y,2.4,'#fff');
+  g.beginPath();
+  for(let i=0;i<4;i++){const dx=Math.cos(i*pi/2),dy=Math.sin(i*pi/2);g.moveTo(x+dx*18,y+dy*18);g.lineTo(x+dx*24,y+dy*24)}
+  g.stroke();g.restore()
+ }else if(!w.drill){
+  let cross=point(u.x+Math.sin(u.yaw+u.gun)*108,u.y+(a.type?2:Math.sin(u.pitch)*108),u.z+Math.cos(u.yaw+u.gun)*108);
+  if(target)cross=point(target.x,target.y+1.6,target.z);
+  if(!mark(cross))cross={x:W/2,y:H/2};
+  g.lineWidth=1.6;circle(cross.x,cross.y,15,target?'#ffb151':'#ffffffd9',false);circle(cross.x,cross.y,2.4,'#fff')
+ }
  let r=W<760?55:82,x=W-r-23,y=H-r-27;circle(x,y,r,'#0a1a22c9');circle(x,y,r,'#d7e8e796',false);
  g.save();g.translate(x,y);g.scale(r/780,r/780);g.fillStyle='#78855e';g.beginPath();for(let i=-700;i<=700;i+=25)g.lineTo(coast(i),-i);for(let i=700;i>=-700;i-=25)g.lineTo(-coast(i),-i);g.fill();g.restore();
  for(let o of [...w.zones,...w.units,...w.bases]){const xx=x+o.x*r/780,yy=y-o.z*r/780;if(o.key){g.fillStyle='#ffdc8c';g.fillText(o.key,xx,yy+4)}else if(o.hp>0)circle(xx,yy,o===u?5:o.base?4:2.6,o===u?'white':side(o))}
  g.strokeStyle='#fff';g.beginPath();g.moveTo(x+u.x*r/780,y-u.z*r/780);g.lineTo(x+u.x*r/780+Math.sin(u.yaw)*13,y-u.z*r/780-Math.cos(u.yaw)*13);g.stroke();
+ if(a.type===1){
+  const cx=x+u.x*r/780,cy=y-u.z*r/780;
+  g.save();g.strokeStyle='#ffbf63';g.lineWidth=2;g.beginPath();g.moveTo(cx,cy);
+  g.lineTo(cx+Math.sin(viewAngle)*24,cy-Math.cos(viewAngle)*24);g.stroke();g.restore()
+ }
  const time=Math.max(0,480-Math.floor(w.t)),state=u.dead?'Возрождение · '+Math.ceil(u.dead):u.landing===1?'Заход на посадку':u.landing===2?u.repair?'Ремонт · '+Math.ceil(u.repair):'W · Взлёт':u.fire?'Пожар двигателя':u.damage;
  $('bar').innerHTML=w.drill?'Тренировка · Пожар двигателя':'<span style="color:#86d3ff">'+Math.floor(w.score[0])+'</span>　'+w.zones.map(z=>'<span style="color:'+(Math.abs(z.v)<.05?'#ffdc8c':z.v>0?'#86d3ff':'#ff927a')+'">'+String(z.key).replace(/[^A-E]/g,'').slice(0,1)+'</span>').join('　')+'　<span style="color:#ff927a">'+Math.floor(w.score[1])+'</span>　'+Math.floor(time/60)+':'+String(time%60).padStart(2,'0');
  $('telemetry').innerHTML='<b>'+a.name+'</b>　'+Math.ceil(u.hp/u.max*100)+'%<div class="meter"><div style="background:#91d9b4;width:'+u.hp/u.max*100+'%"></div></div>'+Math.round(u.speed*3.6)+' км/ч　'+Math.round(u.y)+' м<br>'+kits(a)[u.kit]+(!a.type&&u.kit?' × '+Number(u.kit===1?u.bombs:u.rockets):'')+'<br>'+(u.reload?'Зарядка · '+u.reload.toFixed(1):'Готово')+'　'+Number(u.kills)+' ✦<br><b class="gold">'+String(state||'').replace(/[<>&]/g,'')+'</b>';
@@ -1808,7 +1931,7 @@ function hud(w,u,a){
   $('keys').textContent='C · камера　 F · тушение　 L · посадка　 W · взлёт　 Esc · меню';
   return
  }
- $('keys').textContent='WASD · движение　 Пробел · огонь　 C · камера　'+(a.type?'1–4 · снаряды':'Q/E · высота　 L · посадка　 '+(u.kit===2?'M · ракеты':'B · бомба'))
+ $('keys').textContent=a.type===1?'Мышь или Q/E · башня　 R · по курсу　 ПКМ · '+(document.pointerLockElement===canvas?'отпустить мышь':'захват мыши')+'　 C · камера':'WASD · движение　 Пробел · огонь　 C · камера　'+(a.type?'1–4 · снаряды':'Q/E · высота　 L · посадка　 '+(u.kit===2?'M · ракеты':'B · бомба'))
 }
 function frame(){
  const now=performance.now(),dt=Math.min(.18,(now-lastClock)/1000);lastClock=now;
@@ -1818,7 +1941,7 @@ function frame(){
   scene.render();return
  }
  if(paused)return;
- const k=input();if(!room||room.host){
+ const k=input(dt);if(!room||room.host){
   controls[mine()]=k;acc+=dt;
   while(acc>=1/30){step(world,controls,1/30);acc-=1/30}
   if(room&&now-lastSend>55){shout({type:'frame',state:world});lastSend=now}
@@ -1832,7 +1955,6 @@ save();$('hangar').hidden=false;chooseUnit(chosen.id);resize();$('loader').hidde
 if(location.hash.startsWith('#room='))network();
 else if(location.hash==='#fire')startDrill();
 engine.runRenderLoop(frame);
-
 }
 boot().catch(e=>{console.error(e);$('loader').hidden=false;$('status').textContent=e.message});
 </script></body></html>
